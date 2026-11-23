@@ -105,7 +105,8 @@
  *     waits 0.7s for the newer state to arrive, then adopts it; nobody writes a `v` lower than
  *     the shared one, and nobody hosts while disconnected.
  *   - Event "pop" {v, by, x, z, r, c}: a burst, for the effect only.
- *   - Intent "again" {} from the results card asks the host to start the next round now.
+ *   - Intent "again" {} from the results card asks the host to start the next round early
+ *     (once everyone has had the results on screen for `againAfter` ms).
  *   - ?attract plays offline with bots only (the preview video is recorded from it).
  *   - Leaderboard "biggest-ball": each player's biggest ball at the end of a round, in cm.
  */
@@ -117,6 +118,7 @@ const CONFIG = {
   roundMs: 120000,        // how long a round lasts
   countdown: 3000,        // ms of "3, 2, 1" before rolling
   resultsFor: 12000,      // ms the results show before the next round
+  againAfter: 4000,       // ...or this many ms, when someone presses Play again
   startSize: 0.5,         // a new ball's radius (1 unit = 10 cm, so you start 10 cm across)
   pickRatio: 0.7,         // you can roll up things under this share of your radius...
   minPick: 0.05,          // ...and you just roll over things under this share
@@ -773,7 +775,7 @@ function hostTick(dt, now) {
   if (bots.length < want) addBot(r); else if (bots.length > want) removeBall(bots[bots.length - 1].i);
   if (r.phase === "ready" && wall >= r.startAt) r = writeRound({ ...r, phase: "play", playAt: wall, endsAt: wall + CONFIG.roundMs });
   else if (r.phase === "play" && wall >= r.endsAt) r = writeRound({ ...r, phase: "done", endsAt: wall + CONFIG.resultsFor, results: ranking() });
-  else if (r.phase === "done" && wall >= r.endsAt) { newRound(r.id + 1); return; }
+  else if (r.phase === "done" && (wall >= r.endsAt || (host.again === r.id && wall >= r.endsAt - CONFIG.resultsFor + CONFIG.againAfter))) { newRound(r.id + 1); return; }
   const playing = r.phase === "play";
   for (const e of host.balls.values()) if (e.b) botTick(e, dt, now, playing);
   separateBots();
@@ -781,7 +783,7 @@ function hostTick(dt, now) {
   if (now - host.lastTidy > 1000) { host.lastTidy = now; tidy(now); }
   publish(now, false);
 }
-function again() { const r = round(); if (r && r.phase === "done" && hosting()) newRound(r.id + 1); }
+function again() { const r = round(); if (r && r.phase === "done" && hosting()) host.again = r.id; } // the next round starts once everyone has seen the results for a moment
 const beepAt = (p, ...a) => { if (Math.hypot(p.x - me.ball.x, p.z - me.ball.z) < 6 + (me.view?.r || 1) * 6) beep(...a); };
 
 // ── ME ──────────────────────────────────────────────────────────────────────────────
@@ -1147,7 +1149,7 @@ function updateCamera(dt, now) {
   net.onState((st) => { S = st; });
   net.on("grab", (msg, from) => { if (isHost() && msg && Array.isArray(msg.ids)) applyGrab(from, msg.ids.slice(0, 60)); });
   net.on("again", () => again());
-  net.on("pop", (msg) => { if (msg && typeof msg.x === "number") popFx(msg); });
+  net.on("pop", (msg, from) => { if (msg && typeof msg.x === "number" && from === livePlayers()[0]) popFx(msg); }); // only the host's bursts
   net.onDisconnect(() => { dropped = true; host.wasHost = false; $("net").textContent = "Reconnecting…"; }); // our sends wait for the reconnect, so don't host meanwhile
   net.onReconnect(() => { dropped = false; host.wasHost = false; host.last = null; host.waitUntil = performance.now() + 700; }); // the full state comes back: adopt it, never our old copy
   if (!net.offline && typeof MP !== "undefined") board = MP.auth({ key: MP_CONNECT.key, apiUrl: MP_CONNECT.apiUrl }).leaderboard(CONFIG.board);
